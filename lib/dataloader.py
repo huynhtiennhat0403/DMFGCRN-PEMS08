@@ -112,19 +112,33 @@ def get_dataloader(args, normalizer='std', tod=False, dow=False, weather=False, 
 
     interval_minutes = int(24 * 60 / args.steps_per_day)
 
-    time_in_day, day_in_week = get_time_features(
-        dataset_name=args.dataset,
-        time_stamps=L,
-        num_nodes=N,
-        steps_per_day=args.steps_per_day,
-        interval_minutes=interval_minutes
-    )
-
     x, y = Add_Window_Horizon(data, args.lag, args.horizon, single)
-    x_day, y_day = Add_Window_Horizon(time_in_day, args.lag, args.horizon, single)
-    x_week, y_week = Add_Window_Horizon(day_in_week, args.lag, args.horizon, single)
-    x = np.concatenate([x, x_day, x_week], axis=-1)
-    y = np.concatenate([y, y_day, y_week], axis=-1)
+    
+    # Add time features if enabled in config
+    if hasattr(args, 'add_time_in_day') and args.add_time_in_day:
+        time_in_day, _ = get_time_features(
+            dataset_name=args.dataset,
+            time_stamps=L,
+            num_nodes=N,
+            steps_per_day=args.steps_per_day,
+            interval_minutes=interval_minutes
+        )
+        x_day, y_day = Add_Window_Horizon(time_in_day, args.lag, args.horizon, single)
+        x = np.concatenate([x, x_day], axis=-1)
+        y = np.concatenate([y, y_day], axis=-1)
+    
+    # Add day of week features if enabled in config
+    if hasattr(args, 'use_week') and args.use_week:
+        _, day_in_week = get_time_features(
+            dataset_name=args.dataset,
+            time_stamps=L,
+            num_nodes=N,
+            steps_per_day=args.steps_per_day,
+            interval_minutes=interval_minutes
+        )
+        x_week, y_week = Add_Window_Horizon(day_in_week, args.lag, args.horizon, single)
+        x = np.concatenate([x, x_week], axis=-1)
+        y = np.concatenate([y, y_week], axis=-1)
 
     if args.test_ratio > 1:
         x_train, x_val, x_test = split_data_by_days(x, args.val_ratio, args.test_ratio, interval_minutes)

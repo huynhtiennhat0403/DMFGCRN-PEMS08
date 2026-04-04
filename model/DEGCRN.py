@@ -10,19 +10,19 @@ class DEGCRN(nn.Module):
         self.gate = DEGL(dim_in + self.hidden_dim, 2 * dim_out, cheb_k, embed_dim)
         self.update = DEGL(dim_in + self.hidden_dim, dim_out, cheb_k, embed_dim)
 
-    def forward(self, x, state, node_embeddings):
+    def forward(self, x, state, node_embeddings, node_features=None):
         # x: B, num_nodes, input_dim
         # state: B, num_nodes, hidden_dim
         state = state.to(x.device)
         input_and_state = torch.cat((x, state), dim=-1)
         
         # Tính gate: output có 2*hidden_dim (cho z và r)
-        z_r = torch.sigmoid(self.gate(input_and_state, node_embeddings))
+        z_r = torch.sigmoid(self.gate(input_and_state, node_embeddings, node_features))
         z, r = torch.split(z_r, self.hidden_dim, dim=-1)   # z: update gate, r: reset gate
         
         # Candidate hidden state: dùng reset gate r
         candidate = torch.cat((x, r * state), dim=-1)
-        hc = torch.tanh(self.update(candidate, node_embeddings))
+        hc = torch.tanh(self.update(candidate, node_embeddings, node_features))
         
         # New hidden state: dùng update gate z
         h = z * state + (1 - z) * hc
