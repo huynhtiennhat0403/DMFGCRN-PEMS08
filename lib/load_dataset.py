@@ -50,9 +50,26 @@ def load_st_dataset(dataset):
         raise ValueError
     if len(data.shape) == 2:
         data = np.expand_dims(data, axis=-1)
+    if len(data.shape) == 2:
+        data = np.expand_dims(data, axis=-1)
+        
+    # --- Xử lý Linear Interpolation ---
+    # 1. Coi các giá trị 0.0 là dữ liệu bị thiếu (NaN)
+    data = np.where(data == 0.0, np.nan, data)
+    
+    # 2. Reshape về 2D để Pandas có thể xử lý (L, N*C)
+    L, N, C = data.shape
+    data_2d = data.reshape(L, N * C)
+    df = pd.DataFrame(data_2d)
+    
+    # 3. Nội suy tuyến tính (linear interpolation) dọc theo trục thời gian
+    df = df.interpolate(method='linear', limit_direction='both')
+    
+    # 4. Fill các NaN còn sót lại bằng 0.0
+    df = df.fillna(0.0)
+    
+    # 5. Đưa dữ liệu trở lại shape gốc (L, N, C)
+    data = df.values.reshape(L, N, C)
+
     print('Load %s Dataset shaped: ' % dataset, data.shape, data.max(), data.min(), data.mean(), np.median(data))
     return data
-
-#
-# data_path = os.path.join('../data/PeMS07/PEMS07.npz')
-# data = np.load(data_path)['data'][:, :, 0]  # onley the first dimension, traffic flow data

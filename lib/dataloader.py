@@ -7,17 +7,8 @@ from lib.load_dataset import load_st_dataset
 from lib.normalization import NScaler, MinMax01Scaler, MinMax11Scaler, StandardScaler, ColumnMinMaxScaler
 
 DATASET_START_DATES = {
-    'PEMS03': '2018-09-01',
-    'PEMS04': '2018-01-01',
-    'PEMS07': '2017-05-01',
-    'PEMS08': '2016-07-01',
-    'METRLA':'2012-03-01',
-    'PEMSBAY': '2017-01-01',
-    'Vehicular': '2022-08-28',
-    'Pedestrian': '2022-08-28',
-    'Intersection': '2022-08-28',
+    'PEMSD8': '2016-07-01'
 }
-
 
 def get_time_features(dataset_name, time_stamps, num_nodes, steps_per_day=288, interval_minutes=5):
     if dataset_name == 'Intersection':
@@ -90,7 +81,6 @@ def normalize_dataset(data, normalizer, column_wise=False):
 
 
 def split_data_by_days(data, val_days, test_days, interval=30):
-    """按天数划分数据"""
     T = int((24 * 60) / interval)
     test_data = data[-T * int(test_days):]
     val_data = data[-T * int(test_days + val_days): -T * int(test_days)]

@@ -13,7 +13,7 @@ class DEGL(nn.Module):
         self.bias_pool = nn.Parameter(torch.FloatTensor(embed_dim, dim_out))
         self.bias = nn.Parameter(torch.FloatTensor(dim_out))
         self.hyperGNN_dim = 16
-        self.middle_dim = 2
+        self.middle_dim = 16
         self.embed_dim = embed_dim
         self.fc=nn.Sequential(
                 OrderedDict([('fc1', nn.Linear(dim_in, self.hyperGNN_dim)),
@@ -89,12 +89,8 @@ class DEGL(nn.Module):
         return x_gconv
 
     @staticmethod
-    def get_laplacian(graph, I, normalize=True):
-        if normalize:
-            D = torch.diag_embed(torch.sum(graph, dim=-1) ** (-1 / 2))
-            L = torch.matmul(torch.matmul(D, graph), D)
-        else:
-            graph = graph + I
-            D = torch.diag_embed(torch.sum(graph, dim=-1) ** (-1 / 2))
-            L = torch.matmul(torch.matmul(D, graph), D)
+    def get_laplacian(graph, I):
+        graph = graph + I   # luôn thêm self-loop, bất kể normalize hay không
+        D = torch.diag_embed(torch.sum(graph, dim=-1) ** (-1 / 2))
+        L = torch.matmul(torch.matmul(D, graph), D)
         return L

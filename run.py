@@ -23,11 +23,8 @@ warnings.filterwarnings('ignore')
 #*************************************************************************#
 
 from lib.metrics import MAE_torch
-def masked_mae_loss(scaler, mask_value):
+def masked_mae_loss(mask_value):
     def loss(preds, labels):
-        if scaler:
-            preds = scaler.inverse_transform(preds)
-            labels = scaler.inverse_transform(labels)
         mae = MAE_torch(pred=preds, true=labels, mask_value=mask_value)
         return mae
     return loss
@@ -53,6 +50,7 @@ args.add_argument('--device', default='cuda:0', type=str, help='indices of GPUs'
 args.add_argument('--debug', default='False', type=eval)
 args.add_argument('--model', default='DMFGCRN', type=str)
 args.add_argument('--cuda', default=True, type=bool)
+args.add_argument('--load_pretrained_path', default='', type=str, help='Đường dẫn tới file model pretrain')
 args1 = args.parse_args()
 
 #get configuration
@@ -118,7 +116,6 @@ else:
 
 #init model
 
-
 #load dataset
 train_loader, val_loader, test_loader, scaler = get_dataloader(args,
                                                                normalizer=args.normalizer,
@@ -127,7 +124,7 @@ train_loader, val_loader, test_loader, scaler = get_dataloader(args,
 
 #init loss function, optimizer
 if args.loss_func == 'mask_mae':
-    loss = masked_mae_loss(scaler, mask_value=0.0)
+    loss = masked_mae_loss(mask_value=0.0)
 elif args.loss_func == 'mae':
     loss = torch.nn.L1Loss().to(args.device)
 elif args.loss_func == 'mse':
@@ -139,12 +136,9 @@ elif args.loss_func == 'smooth_l1':
 else:
     raise ValueError
 
-
-
 #config log path
 current_time = datetime.now().strftime('%Y%m%d%H%M%S')
 current_dir = os.path.dirname(os.path.realpath(__file__))
-
 
 #start training
 
@@ -161,6 +155,12 @@ if args.mode == 'train':
                 nn.init.xavier_uniform_(p)
             else:
                 nn.init.uniform_(p)
+        
+        if args.load_pretrained_path != '':
+            print(f"==> Loading checkpoint from: {args.load_pretrained_path}")
+            model.load_state_dict(torch.load(args.load_pretrained_path, map_location=args.device))
+            print("==> Checkpoint loaded successfully! Resuming training...")
+
         print_model_parameters(model, only_num=False)
         optimizer = torch.optim.Adam(params=model.parameters(), lr=args.lr_init, eps=1.0e-8,
                                      weight_decay=args.weight_decay, amsgrad=False)

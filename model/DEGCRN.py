@@ -25,7 +25,7 @@ class DEGCRN(nn.Module):
         hc = torch.tanh(self.update(candidate, node_embeddings))
         
         # New hidden state: dùng update gate z
-        h = (1 - z) * state + z * hc
+        h = z * state + (1 - z) * hc
         return h
 
     def init_hidden_state(self, batch_size):

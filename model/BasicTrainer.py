@@ -42,42 +42,62 @@ class Trainer(object):
 
     def val_epoch(self, epoch, val_dataloader, i=2):
         self.model.eval()
-        total_val_loss = 0
         epoch_time = time.time()
+        y_pred = []
+        y_true = []
+        
         with torch.inference_mode():
             for batch_idx, (data, target) in enumerate(val_dataloader):
                 data = data
                 label = target[..., :self.args.output_dim]
                 output = self.model(data, i)
+                
                 if self.args.real_value:
                     output = self.scaler.inverse_transform(output)
-                loss = self.loss(output.cuda(), label)
-                if not torch.isnan(loss):
-                    total_val_loss += loss.item()
-        val_loss = total_val_loss / len(val_dataloader)
-        self.logger.info('***********Val Epoch {}: average Loss: {:.6f}, time: {:.2f} s'.format(
-            epoch, val_loss, time.time() - epoch_time))
-        self.val_losses.append(val_loss)
-        return val_loss
+
+                y_pred.append(output)
+                y_true.append(label.to(output.device))
+        
+        # Gom toàn bộ batch lại
+        y_pred = torch.cat(y_pred, dim=0)
+        y_true = torch.cat(y_true, dim=0)
+        
+        # Tính toán 3 chỉ số
+        mae, rmse, mape, _, _ = All_Metrics(y_pred, y_true, self.args.mae_thresh, self.args.mape_thresh)
+        
+        self.logger.info('***********Val Epoch {}: MAE: {:.4f}, RMSE: {:.4f}, MAPE: {:.4f} | time: {:.2f} s'.format(
+            epoch, mae, rmse, mape, time.time() - epoch_time))
+            
+        self.val_losses.append(mae.item() if isinstance(mae, torch.Tensor) else mae)
+        return mae
 
     def test_epoch(self, epoch, test_dataloader, i=2):
         self.model.eval()
-        total_test_loss = 0
         epoch_time = time.time()
+        y_pred = []
+        y_true = []
+        
         with torch.inference_mode():
             for batch_idx, (data, target) in enumerate(test_dataloader):
                 data = data
                 label = target[..., :self.args.output_dim]
                 output = self.model(data, i)
+                
                 if self.args.real_value:
                     output = self.scaler.inverse_transform(output)
-                loss = self.loss(output.cuda(), label)
-                if not torch.isnan(loss):
-                    total_test_loss += loss.item()
-        test_loss = total_test_loss / len(test_dataloader)
-        self.logger.info('**********Test Epoch {}: average Loss: {:.6f}, time: {:.2f} s'.format(
-            epoch, test_loss, time.time() - epoch_time))
-        return test_loss
+                
+                y_pred.append(output)
+                y_true.append(label.to(output.device))
+        
+        y_pred = torch.cat(y_pred, dim=0)
+        y_true = torch.cat(y_true, dim=0)
+        
+        mae, rmse, mape, _, _ = All_Metrics(y_pred, y_true, self.args.mae_thresh, self.args.mape_thresh)
+        
+        self.logger.info('**********Test Epoch {}: MAE: {:.4f}, RMSE: {:.4f}, MAPE: {:.4f} | time: {:.2f} s'.format(
+            epoch, mae, rmse, mape, time.time() - epoch_time))
+            
+        return mae
 
     def train_epoch(self, epoch, i=2):
         self.model.train()
@@ -92,7 +112,8 @@ class Trainer(object):
             if self.args.real_value:
                 output = self.scaler.inverse_transform(output)
 
-            loss = self.loss(output.cuda(), label)
+            label = label.to(output.device)
+            loss = self.loss(output, label)
             loss.backward()
 
             if self.args.grad_norm:
@@ -116,54 +137,7 @@ class Trainer(object):
     def train(self):
         best_model = None
         best_test_model = None
-        not_improved_count = 0
-        best_loss = float('inf')
-        best_test_loss = float('inf')
         
-        # ==================== PRETRAIN: Layer 1 only ====================
-        pretrain_epochs = getattr(self.args, 'pretrain_epochs', 30)
-        self.logger.info("=" * 50)
-        self.logger.info(f"PRETRAINING: Layer 1 only for {pretrain_epochs} epochs")
-        self.logger.info("=" * 50)
-        
-        for epoch in range(1, pretrain_epochs + 1):  
-            train_epoch_loss = self.train_epoch(epoch, i=1)
-            
-            if self.val_loader is None:
-                val_dataloader = self.test_loader
-            else:
-                val_dataloader = self.val_loader
-            
-            val_epoch_loss = self.val_epoch(epoch, val_dataloader, i=1)
-            
-            if train_epoch_loss > 1e6:
-                self.logger.warning('Gradient explosion detected. Ending...')
-                break
-            
-            if val_epoch_loss < best_loss:
-                best_loss = val_epoch_loss
-                not_improved_count = 0
-                best_state = True
-            else:
-                not_improved_count += 1
-                best_state = False
-            
-            if self.args.early_stop and not_improved_count == self.args.early_stop_patience:
-                self.logger.info(f"Validation didn't improve for {self.args.early_stop_patience} epochs. Stopping pretrain.")
-                break
-            
-            if best_state:
-                self.logger.info('Saving best pretrain model')
-                best_model = copy.deepcopy(self.model.state_dict())
-                pretrain_path = os.path.join(self.args.log_dir, 'best_pretrain_model.pth')
-                torch.save(best_model, pretrain_path)
-        
-        # ==================== FULL TRAINING: All 3 layers ====================
-        self.logger.info("=" * 50)
-        self.logger.info(f"FULL TRAINING: All 3 layers for {self.args.epochs} epochs")
-        self.logger.info("=" * 50)
-        
-        # Reset best loss for full training
         best_loss = float('inf')
         not_improved_count = 0
         

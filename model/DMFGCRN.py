@@ -2,7 +2,6 @@ import torch
 import torch.nn as nn
 from model.DEGCRN import DEGCRN
 
-
 class PM(nn.Module):
     def __init__(self,
                  node_num,   
@@ -17,23 +16,23 @@ class PM(nn.Module):
 
         self.stfgrn_cells = DEGCRN(node_num, dim_in, dim_out, cheb_k, embed_dim)
 
-    def forward(self,
-                x,   
-                node_embeddings):  
+    def forward(self, x, node_embeddings):  
         assert x.shape[2] == self.node_num and x.shape[3] == self.input_dim
         seq_length = x.shape[1] 
         current_inputs = x  
         state = self.init_hidden(x.shape[0])  
         inner_states = []
+        
         for t in range(seq_length): 
-            state = self.stfgrn_cells(current_inputs[:, t, :, :], state, node_embeddings)
+            current_node_embeddings = [node_embeddings[0][:, t, :, :], node_embeddings[1]]
+            state = self.stfgrn_cells(current_inputs[:, t, :, :], state, current_node_embeddings)
             inner_states.append(state)
+            
         current_inputs = torch.stack(inner_states, dim=1)   
         return current_inputs
 
     def init_hidden(self, batch_size):  
         return self.stfgrn_cells.init_hidden_state(batch_size) 
-
 
 class MFGCRM(nn.Module):
     def __init__(self,
@@ -59,13 +58,16 @@ class MFGCRM(nn.Module):
         
         # Backward path (reverse along time)
         x_reversed = torch.flip(x, [1])
-        out_backward = self.pm_backward(x_reversed, node_embeddings)  # [B, T, N, dim_out]
+        
+        node_embeddings_reversed = [torch.flip(node_embeddings[0], [1]), node_embeddings[1]]
+        
+        # Truyền embedding đã đảo ngược vào pm_backward
+        out_backward = self.pm_backward(x_reversed, node_embeddings_reversed)  
         out_backward = torch.flip(out_backward, [1])  # flip back
         
         # Concatenate forward and backward outputs
         h_out = torch.cat([out_forward, out_backward], dim=-1)  # [B, T, N, 2*dim_out]
         return h_out
-
 
 class DMFGCRN(nn.Module):
     def __init__(self, args):
@@ -85,31 +87,33 @@ class DMFGCRN(nn.Module):
         self.dropout3 = nn.Dropout(p=0.1)
         
         # Node embeddings: tách biệt dynamic và static
-        self.node_embeddings_static = nn.Parameter(torch.randn(self.num_node, args.embed_dim), requires_grad=True)  # spatial embedding
-        self.node_embeddings_dynamic = nn.Parameter(torch.randn(self.num_node, args.embed_dim), requires_grad=True)  # sẽ kết hợp với temporal
+        self.node_embeddings_static = nn.Parameter(torch.randn(self.num_node, args.embed_dim), requires_grad=True) 
+        self.node_embeddings_dynamic = nn.Parameter(torch.randn(self.num_node, args.embed_dim), requires_grad=True) 
         
-        # Temporal embeddings
+        # Temporal embeddings (Khớp với số lượng bins trong ngày và ngày trong tuần)
         self.T_i_D_emb = nn.Parameter(torch.empty(288, args.embed_dim))
         self.D_i_W_emb = nn.Parameter(torch.empty(7, args.embed_dim))
         
-        # Three encoders
+        # Three encoders (Lớp tiến hóa đa tầng)
         self.encoder1 = MFGCRM(args.num_nodes, args.input_dim, args.rnn_units, args.cheb_k, args.embed_dim)
         self.encoder2 = MFGCRM(args.num_nodes, args.input_dim, args.rnn_units, args.cheb_k, args.embed_dim)
         self.encoder3 = MFGCRM(args.num_nodes, args.input_dim, args.rnn_units, args.cheb_k, args.embed_dim)
         
-        # Smoothing layers (low-pass filters) cho steady-state extraction
+        # Smoothing layers (Low-pass filters) cho steady-state extraction
+        # Áp dụng Conv1d lên chiều thời gian T
         self.smooth1 = nn.Conv1d(in_channels=2*self.hidden_dim, out_channels=2*self.hidden_dim, 
                                  kernel_size=3, padding=1, groups=2*self.hidden_dim)
         self.smooth2 = nn.Conv1d(in_channels=2*self.hidden_dim, out_channels=2*self.hidden_dim, 
                                  kernel_size=3, padding=1, groups=2*self.hidden_dim)
-        self.smooth3 = nn.Conv1d(in_channels=2*self.hidden_dim, out_channels=2*self.hidden_dim, 
-                                 kernel_size=3, padding=1, groups=2*self.hidden_dim)
         
-        # Output projection layers
+        # Các lớp Projector: Ép chiều non-steady-state từ 2*hidden_dim về lại input_dim (1)
+        # Để đảm bảo đầu vào cho encoder tiếp theo có cùng cấu trúc với traffic_data ban đầu
+        self.project1 = nn.Linear(2 * self.hidden_dim, self.input_dim)
+        self.project2 = nn.Linear(2 * self.hidden_dim, self.input_dim)
+        
+        # Output prediction layers (chỉ dùng để xuất kết quả dự đoán từ bước cuối cùng)
         self.end_conv1 = nn.Conv2d(1, args.horizon * self.output_dim, kernel_size=(1, 2 * self.hidden_dim), bias=True)
-        self.end_conv2 = nn.Conv2d(1, args.horizon * self.output_dim, kernel_size=(1, 2 * self.hidden_dim), bias=True)
         self.end_conv3 = nn.Conv2d(1, args.horizon * self.output_dim, kernel_size=(1, 2 * self.hidden_dim), bias=True)
-        self.end_conv4 = nn.Conv2d(1, args.horizon * self.output_dim, kernel_size=(1, 2 * self.hidden_dim), bias=True)
         self.end_conv5 = nn.Conv2d(1, args.horizon * self.output_dim, kernel_size=(1, 2 * self.hidden_dim), bias=True)
 
     def forward(self, source, i=2):
@@ -117,76 +121,90 @@ class DMFGCRN(nn.Module):
         node_embedding_dynamic = self.node_embeddings_dynamic
         
         if self.use_D:
-            t_i_d_data = source[..., 1]  # [B, T, N]
-            # Nhân với 287 để index vào [0, 287]
-            T_i_D_emb = self.T_i_D_emb[(t_i_d_data * 287).long()]
+            t_i_d_data = source[..., 1] 
+            t_indices = torch.clamp((t_i_d_data * 288).long(), min=0, max=287)
+            T_i_D_emb = self.T_i_D_emb[t_indices] 
             node_embedding_dynamic = torch.mul(node_embedding_dynamic, T_i_D_emb)
         
         if self.use_W:
-            d_i_w_data = source[..., 2]  # [B, T, N]
-            # Nhân với 6 để index vào [0, 6]
-            D_i_W_emb = self.D_i_W_emb[(d_i_w_data * 6).long()]
+            d_i_w_data = source[..., 2] 
+            w_indices = torch.clamp(d_i_w_data.long(), min=0, max=6)
+            D_i_W_emb = self.D_i_W_emb[w_indices] 
             node_embedding_dynamic = torch.mul(node_embedding_dynamic, D_i_W_emb)
-        
-        # node_embeddings[0]: dynamic (kết hợp temporal), node_embeddings[1]: static spatial
+
+        traffic_data = source[..., 0:1] 
+        B, T, N, _ = traffic_data.shape
+
+        if node_embedding_dynamic.dim() == 2:
+            node_embedding_dynamic = node_embedding_dynamic.unsqueeze(0).unsqueeze(0)
+            node_embedding_dynamic = node_embedding_dynamic.expand(B, T, N, -1)
+
         node_embeddings = [node_embedding_dynamic, self.node_embeddings_static]
-        
-        # ---- Chuẩn bị input: chỉ lấy traffic flow ----
-        traffic_data = source[..., 0:1]  # [B, T, N, 1]
-        
+
         # ---- Pretrain: chỉ layer 1 ----
         if i == 1:
-            hidden = self.encoder1(traffic_data, node_embeddings)  # [B, T, N, 2*hidden_dim]
-            hidden_last = self.dropout1(hidden[:, -1:, :, :])  # [B, 1, N, 2*hidden_dim]
-            output = self.end_conv1(hidden_last)  # [B, 1, N, horizon*output_dim]
+            hidden = self.encoder1(traffic_data, node_embeddings)
+            hidden_last = self.dropout1(hidden[:, -1:, :, :]) 
+            output = self.end_conv1(hidden_last) # Shape: [B, horizon * output_dim, N, 1]
+            
+            output = output.squeeze(-1) # [B, horizon * output_dim, N]
+            output = output.reshape(B, self.horizon, self.output_dim, N) # [B, horizon, output_dim, N]
+            output = output.permute(0, 1, 3, 2) # [B, horizon, N, output_dim]
             return output
         
         # ---- Full model: 3 layers progressive decoupling ----
         
-        # Layer 1
-        hidden1 = self.encoder1(traffic_data, node_embeddings)  # [B, T, N, 2*hidden_dim]
-        hidden1_last = self.dropout1(hidden1[:, -1:, :, :])  # [B, 1, N, 2*hidden_dim]
-        pred1 = self.end_conv1(hidden1_last)  # [B, 1, N, horizon*output_dim]
+        # ================= LAYER 1 =================
+        hidden1 = self.encoder1(traffic_data, node_embeddings)  # Shape: [B, T, N, 2*hidden_dim]
         
-        # Extract steady-state từ hidden1 (smooth theo chiều thời gian)
-        # hidden1: [B, T, N, C] -> chuyển thành [B, C, T] cho conv1d
-        hidden1_permuted = hidden1.permute(0, 3, 2, 1)  # [B, C, N, T]
-        # Apply smoothing cho từng node (dùng group conv)
-        # Cần reshape: [B*N, C, T] để smooth từng node riêng
-        B, T, N, C = hidden1.shape
-        hidden1_reshaped = hidden1.permute(0, 2, 3, 1).reshape(B*N, C, T)  # [B*N, C, T]
-        smoothed = self.smooth1(hidden1_reshaped)  # [B*N, C, T]
-        smoothed = smoothed.reshape(B, N, C, T).permute(0, 3, 1, 2)  # [B, T, N, C]
+        # Nhánh Decoupling (Xử lý trên TOÀN BỘ chuỗi T)
+        C = hidden1.shape[-1]
+        hidden1_reshaped = hidden1.permute(0, 2, 3, 1).reshape(B*N, C, T) 
+        smoothed1 = self.smooth1(hidden1_reshaped) 
+        smoothed1 = smoothed1.reshape(B, N, C, T).permute(0, 3, 1, 2)  # Steady-state signal [B, T, N, 2*hidden_dim]
         
-        # Non-steady-state: hidden - smoothed
-        non_steady1 = hidden1 - smoothed  # [B, T, N, C]
+        # Nhánh 1: Tính dự đoán từ Steady-state (như bài báo yêu cầu)
+        smoothed1_last = self.dropout1(smoothed1[:, -1:, :, :]) 
+        pred1 = self.end_conv1(smoothed1_last)
         
-        # Project non-steady để làm input cho layer 2
-        non_steady1_last = self.dropout2(non_steady1[:, -1:, :, :])  # [B, 1, N, C]
-        residual_input1 = self.end_conv2(non_steady1_last)  # [B, 1, N, horizon*output_dim]
-        # Cần chuyển residual_input1 về cùng shape với traffic_data để input cho layer 2
-        residual_input1 = residual_input1.view(B, 1, N, self.output_dim)  # [B, 1, N, output_dim]
+        # Trích xuất Non-steady-state
+        non_steady1 = hidden1 - smoothed1  
         
-        # Layer 2: input = residual từ layer 1 (non-steady component)
-        hidden2 = self.encoder2(residual_input1, node_embeddings)  # [B, T, N, C]
-        hidden2_last = self.dropout2(hidden2[:, -1:, :, :])  # [B, 1, N, C]
-        pred2 = self.end_conv3(hidden2_last)  # [B, 1, N, horizon*output_dim]
+        # Tính toán Residual để truyền sang Layer 2 (Theo công thức x^(l+1) = x^(l) - x_D^(l))
+        # traffic_data có shape [B, T, N, 1], project1 ép chiều non_steady1 về [B, T, N, 1]
+        residual_input1 = traffic_data - self.project1(non_steady1)
         
-        # Extract steady-state từ hidden2
+        # ================= LAYER 2 =================
+        # Đưa residual_input1 vào encoder2
+        hidden2 = self.encoder2(residual_input1, node_embeddings) 
+        
+        # Nhánh Decoupling
         hidden2_reshaped = hidden2.permute(0, 2, 3, 1).reshape(B*N, C, T)
         smoothed2 = self.smooth2(hidden2_reshaped)
         smoothed2 = smoothed2.reshape(B, N, C, T).permute(0, 3, 1, 2)
+        
+        # Nhánh 1: Tính dự đoán từ Steady-state
+        smoothed2_last = self.dropout2(smoothed2[:, -1:, :, :]) 
+        pred2 = self.end_conv3(smoothed2_last) 
+        
         non_steady2 = hidden2 - smoothed2
         
-        # Project non-steady để làm input cho layer 3
-        non_steady2_last = self.dropout3(non_steady2[:, -1:, :, :])
-        residual_input2 = self.end_conv4(non_steady2_last)
-        residual_input2 = residual_input2.view(B, 1, N, self.output_dim)
+        # Tính toán Residual để truyền sang Layer 3
+        residual_input2 = residual_input1 - self.project2(non_steady2)
         
-        # Layer 3
+        # ================= LAYER 3 =================
         hidden3 = self.encoder3(residual_input2, node_embeddings)
+        
+        # Đối với layer cuối, bài báo coi toàn bộ output là steady-state 
         hidden3_last = self.dropout3(hidden3[:, -1:, :, :])
         pred3 = self.end_conv5(hidden3_last)
         
-        # Tổng hợp dự đoán từ cả 3 layers
-        return pred1 + pred2 + pred3
+        # Tổng hợp dự đoán từ các Steady-state (Phương trình 21)
+        final_pred = pred1 + pred2 + pred3 # Shape: [B, horizon * output_dim, N, 1]
+        
+        final_pred = final_pred.squeeze(-1) 
+        final_pred = final_pred.reshape(B, self.horizon, self.output_dim, N) 
+        final_pred = final_pred.permute(0, 1, 3, 2)
+        
+        return final_pred
+    
